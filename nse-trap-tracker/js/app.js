@@ -58,7 +58,7 @@
   function evaluateSymbol(symbol) {
     const sessions = new Set(snapshots.filter(s => s.symbol === symbol).map(s => `${s.expiry}|${A.istDateKey(s.ts)}`));
     const results = [...sessions].map(k => { const [e, d] = k.split('|'); return analyze(symbol, e, d); });
-    return { ev: A.evaluate(results, [15, 30, 60], 7), sessions: results.length };
+    return { ev: A.evaluate(results, [15, 30, 60, 'next'], 7), sessions: results.length };
   }
 
   async function reload() {
@@ -138,12 +138,13 @@
     $('gaugeDot').style.left = `${50 + 50 * Math.max(-1, Math.min(1, s.score))}%`;
 
     const { ev } = evaluateSymbol(sel.symbol);
-    const o = ev.overall[30];
+    const h = ev.overall[30].n >= ev.overall.next.n ? 30 : 'next';
+    const o = ev.overall[h];
     const b = $('validBadge');
     if (o.n >= 100) {
       const hit = o.hits / o.n;
       b.className = 'badge ' + (hit >= 0.55 ? 'ok' : 'bad');
-      b.textContent = `30-min hit rate ${(hit * 100).toFixed(0)}% (n=${o.n})`;
+      b.textContent = `${h === 'next' ? 'Next-upload' : '30-min'} hit rate ${(hit * 100).toFixed(0)}% (n=${o.n})`;
     } else {
       b.className = 'badge warn';
       b.textContent = `Unvalidated (${o.n}/100 signals)`;
@@ -174,13 +175,15 @@
         <span class="${c.score > 0.1 ? 'pos' : c.score < -0.1 ? 'neg' : 'muted'}">${c.score >= 0 ? '+' : ''}${c.score.toFixed(2)}</span>
         <span class="why"><div class="bar"><i style="${style}"></i></div><span class="muted small">${esc(c.reason)}</span></span></li>`;
     }).join('');
-    if (r.signal.comps.length < 3) ul.innerHTML += '<li class="muted small">Upload more snapshots from the same day to enable flow and trapped-position components.</li>';
+    if (r.snap.rows.every(x => !x.c.chOi && !x.p.chOi)) ul.innerHTML += '<li class="muted small">This file has no "Chng in OI" values, so today-vs-previous-close components are off.</li>';
+    if (!r.flowLast) ul.innerHTML += '<li class="muted small">Optional: a second upload later the same day adds the "since last upload" and "trapped positions" components.</li>';
   }
 
   function renderStats(r, results) {
     const st = r.st;
     const items = [
       ['Spot (est.)', fmtN(r.snap.spot, 2), r.snap.spotSrc === 'manual' ? 'entered manually' : r.snap.spotSrc === 'csv' ? 'from file' : 'synthetic forward'],
+      ['Change vs prev. close (est.)', r.prevClose && r.prevClose.hasChange ? `${r.snap.spot - r.prevClose.spot >= 0 ? '+' : ''}${fmtN(r.snap.spot - r.prevClose.spot, 1)}` : '-', r.prevClose && r.prevClose.hasChange ? `prev. close ~${fmtN(r.prevClose.spot, 1)}` : 'no Chng columns'],
       ['PCR (OI)', st.pcrOI ? st.pcrOI.toFixed(2) : '-', 'puts / calls'],
       ['PCR (Volume)', st.pcrVol ? st.pcrVol.toFixed(2) : '-', ''],
       ['Max pain', fmtN(st.maxPain), `${fmtN(st.maxPain - r.snap.spot)} from spot`],
@@ -191,7 +194,7 @@
       ['Support (put OI)', fmtN(st.support), `put wall ${fmtN(st.putWall)}`],
       ['Est. GEX regime', st.gexTotal > 0 ? 'Positive' : 'Negative', st.gammaFlip ? `flip ~${fmtN(st.gammaFlip)}` : `convention ${opts().gexConvention}`],
       ['Days to expiry', st.daysToExpiry.toFixed(2), r.snap.expiry],
-      ['Snapshots today', String(results.length), `${A.istTime(results[0].snap.ts)}–${A.istTime(results[results.length - 1].snap.ts)} IST`]
+      ['Uploads today', String(results.length), `${A.istTime(results[0].snap.ts)}–${A.istTime(results[results.length - 1].snap.ts)} IST`]
     ];
     $('stats').innerHTML = items.map(([k, v, n]) => `<div class="stat"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="n">${esc(n)}</div></div>`).join('');
   }
@@ -484,7 +487,7 @@
     const { ev, sessions } = evaluateSymbol(sym);
     const H = ev.horizons;
     const cell = s => (s && s.n ? `<td>${((100 * s.hits) / s.n).toFixed(0)}% <span class="muted small">n=${s.n}</span></td><td class="${s.signedBps >= 0 ? 'pos' : 'neg'}">${(s.signedBps / s.n).toFixed(1)}</td>` : '<td class="muted">-</td><td class="muted">-</td>');
-    let h = `<thead><tr><th class="l">Signal</th>${H.map(x => `<th>${x} min hit</th><th>avg bps</th>`).join('')}</tr></thead><tbody>`;
+    let h = `<thead><tr><th class="l">Signal</th>${H.map(x => `<th>${x === 'next' ? 'Next upload' : x + ' min'} hit</th><th>avg bps</th>`).join('')}</tr></thead><tbody>`;
     h += `<tr><td class="l"><b>Overall bias</b> <span class="muted small">(Bullish/Bearish only)</span></td>${H.map(x => cell(ev.overall[x])).join('')}</tr>`;
     for (const k of Object.keys(A.LABELS)) if (ev.comps[k]) h += `<tr><td class="l">${esc(A.LABELS[k])}</td>${H.map(x => cell(ev.comps[k][x])).join('')}</tr>`;
     h += `<tr><td class="l muted">Base rate: share of moves up</td>${H.map(x => `<td class="muted">${ev.base[x].n ? ((100 * ev.base[x].up) / ev.base[x].n).toFixed(0) + '%' : '-'} <span class="small">n=${ev.base[x].n}</span></td><td></td>`).join('')}</tr>`;

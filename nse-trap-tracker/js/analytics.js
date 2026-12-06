@@ -198,6 +198,22 @@
     return { per, sums, total, score: total > 0 ? (bull - bear) / total : 0 };
   }
 
+  /* Previous-close chain rebuilt from one file: OI - "Chng in OI" and LTP - "Chng".
+     Lets a single download be compared with yesterday's close. Strikes without a change
+     value are treated as unchanged. */
+  function prevCloseSnap(snap) {
+    const rows = snap.rows.map(r => {
+      const side = x => ({
+        oi: Math.max(0, (x.oi || 0) - (x.chOi || 0)),
+        ltp: x.ltp > 0 ? (x.chg !== null && x.chg !== undefined && x.ltp - x.chg > 0 ? x.ltp - x.chg : x.ltp) : null,
+        iv: x.iv
+      });
+      return { k: r.k, c: side(r.c), p: side(r.p) };
+    });
+    const hasChange = snap.rows.some(r => r.c.chOi || r.p.chOi || r.c.chg || r.p.chg);
+    return { rows, spot: estimateSpot(rows) || snap.spot, ts: snap.ts, expiry: snap.expiry, hasChange };
+  }
+
   function classifyFlow(a, b, pct, flatTol) {
     const prevMap = new Map(a.rows.map(r => [r.k, r]));
     const t = { c: { LB: 0, SB: 0, SC: 0, LU: 0, dOI: 0 }, p: { LB: 0, SB: 0, SC: 0, LU: 0, dOI: 0 } };
@@ -220,6 +236,33 @@
     const bear = t.c.SB + t.p.SC + 0.7 * t.p.LB + 0.5 * t.c.LU;
     const tot = bull + bear;
     return { ...t, bull, bear, score: tot > 0 ? (bull - bear) / tot : 0 };
+  }
+
+  /* Writers caught by today's move: new OI (NSE "Chng in OI" > 0) at strikes that spot crossed
+     since the previous close. If spot rose, call writers at strikes between the previous and
+     current spot are now in the money; if it fell, put writers are. Score = direction of the move
+     x share of today's new writing (near the money) that is caught. Works from a single file. */
+  function crossedWriters(snap, prevSpot, pct) {
+    const S = snap.spot;
+    const empty = { dir: 0, caughtOi: 0, loss: 0, writtenOi: 0, per: [], score: 0, total: 0 };
+    if (!(prevSpot > 0) || prevSpot === S) return empty;
+    const dir = sign(S - prevSpot);
+    const lo = Math.min(S, prevSpot), hi = Math.max(S, prevSpot);
+    const side = dir > 0 ? 'c' : 'p';
+    let caughtOi = 0, loss = 0, writtenOi = 0;
+    const per = [];
+    for (const r of snap.rows) {
+      if (!inWindow(r.k, S, pct)) continue;
+      const add = Math.max(0, r[side].chOi || 0);
+      writtenOi += add;
+      if (add && r.k > lo && r.k < hi) {
+        caughtOi += add;
+        loss += add * Math.abs(S - r.k);
+        per.push({ k: r.k, oi: add });
+      }
+    }
+    if (!writtenOi) return empty;
+    return { dir, side, caughtOi, loss, writtenOi, per, total: caughtOi, score: dir * clamp((2 * caughtOi) / writtenOi, 0, 1) };
   }
 
   function findTriggers(trapPer, snap, st) {
@@ -250,27 +293,32 @@
     };
   }
 
-  const WEIGHTS = { trap: 0.35, flowSession: 0.25, flowLast: 0.15, gamma: 0.1, participant: 0.15 };
+  const WEIGHTS = { crossed: 0.25, flowDay: 0.3, trap: 0.2, flowLast: 0.1, gamma: 0.1, participant: 0.05 };
   const LABELS = {
-    trap: 'Trapped-side pressure', flowSession: 'Session OI flow', flowLast: 'Last-interval OI flow',
+    crossed: 'Writers caught by the move', trap: 'Trapped positions (between uploads)', flowDay: 'OI flow vs previous close', flowLast: 'OI flow since last upload',
     gamma: 'Estimated gamma regime', participant: 'FII positioning (prev. day)'
   };
 
   function buildSignal(ctx) {
-    const { st, trap, flowLast, flowSession, part, prevSpot, snap, nSnaps } = ctx;
+    const { st, trap, crossed, flowLast, flowDay, part, prevSpot, snap, nSnaps } = ctx;
     const comps = [];
     const fmt = x => Math.round(x).toLocaleString('en-IN');
+    if (crossed && crossed.total > 0) {
+      const who = crossed.dir > 0 ? 'call' : 'put';
+      comps.push({ key: 'crossed', score: crossed.score,
+        reason: `Spot moved ${crossed.dir > 0 ? 'up' : 'down'} through ${crossed.per.map(x => x.k).join(', ')}: ${fmt(crossed.caughtOi)} of ${fmt(crossed.writtenOi)} new ${who} contracts written today near the money are now in the money. Covering by these writers can ${crossed.dir > 0 ? 'push price higher' : 'push price lower'}.` });
+    }
     if (trap.total > 0) {
       comps.push({ key: 'trap', score: trap.score,
         reason: `Est. losses: call writers ${fmt(trap.sums.cwLoss)}, put writers ${fmt(trap.sums.pwLoss)}, call buyers ${fmt(trap.sums.cbLoss)}, put buyers ${fmt(trap.sums.pbLoss)} (premium pts x contracts).` });
     }
-    if (flowSession && flowSession.bull + flowSession.bear > 0) {
-      comps.push({ key: 'flowSession', score: flowSession.score,
-        reason: `Since first snapshot: put writing ${fmt(flowSession.p.SB)}, call writing ${fmt(flowSession.c.SB)}, call short-covering ${fmt(flowSession.c.SC)}, put short-covering ${fmt(flowSession.p.SC)}.` });
+    if (flowDay && flowDay.bull + flowDay.bear > 0) {
+      comps.push({ key: 'flowDay', score: flowDay.score,
+        reason: `Today vs previous close (near the money): put writing ${fmt(flowDay.p.SB)}, call writing ${fmt(flowDay.c.SB)}, call short-covering ${fmt(flowDay.c.SC)}, put short-covering ${fmt(flowDay.p.SC)}, call buying ${fmt(flowDay.c.LB)}, put buying ${fmt(flowDay.p.LB)} contracts.` });
     }
     if (flowLast && flowLast.bull + flowLast.bear > 0) {
       comps.push({ key: 'flowLast', score: flowLast.score,
-        reason: `Last interval: bullish flow ${fmt(flowLast.bull)} vs bearish flow ${fmt(flowLast.bear)} (weighted contracts).` });
+        reason: `Since previous upload: bullish flow ${fmt(flowLast.bull)} vs bearish flow ${fmt(flowLast.bear)} (weighted contracts).` });
     }
     if (st.gexTotal > 0 && st.pinStrike !== null) {
       const scale = st.dayMove || snap.spot * 0.005;
@@ -294,8 +342,9 @@
     const agreement = wSum ? agree / wSum : 0;
     const strength = Math.abs(score) * agreement;
     const label = score > 0.25 ? 'Bullish' : score < -0.25 ? 'Bearish' : 'Neutral';
-    // Fewer than 3 snapshots means too little flow history to rate above Low.
-    const confidence = label === 'Neutral' || (nSnaps || 0) < 3 ? 'Low' : strength > 0.45 ? 'High' : strength > 0.25 ? 'Medium' : 'Low';
+    // A single upload has no intraday history, so it is capped at Medium.
+    let confidence = label === 'Neutral' ? 'Low' : strength > 0.45 ? 'High' : strength > 0.25 ? 'Medium' : 'Low';
+    if (confidence === 'High' && (nSnaps || 0) < 2) confidence = 'Medium';
     return { score, label, confidence, agreement, comps };
   }
 
@@ -306,16 +355,21 @@
     const part = participantFor ? participantFor(istDateKey(sorted[0].ts)) : null;
     return sorted.map((snap, i) => {
       const st = computeStatic(snap, o);
-      let flowLast = null, flowSession = null;
-      if (i > 0) {
+      const prevClose = prevCloseSnap(snap);
+      let flowLast = null;
+      const flowDay = prevClose.hasChange ? classifyFlow(prevClose, snap, o.windowPct, o.flatTol) : null;
+      if (i === 0) {
+        // Seed today's estimated positions from the previous close.
+        if (prevClose.hasChange) updateState(state, prevClose, snap, o.flatTol);
+      } else {
         updateState(state, sorted[i - 1], snap, o.flatTol);
         flowLast = classifyFlow(sorted[i - 1], snap, o.windowPct, o.flatTol);
-        if (i > 1) flowSession = classifyFlow(sorted[0], snap, o.windowPct, o.flatTol);
       }
       const trap = aggregateTrap(state, snap, o.windowPct);
+      const crossed = crossedWriters(snap, prevClose.hasChange ? prevClose.spot : null, o.windowPct);
       const triggers = findTriggers(trap.per, snap, st);
-      const signal = buildSignal({ st, trap, flowLast, flowSession, part, prevSpot: i > 0 ? sorted[i - 1].spot : null, snap, nSnaps: i + 1 });
-      return { snap, st, trap, flowLast, flowSession, triggers, signal, part };
+      const signal = buildSignal({ st, trap, crossed, flowLast, flowDay, part, prevSpot: i > 0 ? sorted[i - 1].spot : prevClose.spot, snap, nSnaps: i + 1 });
+      return { snap, st, trap, crossed, flowLast, flowDay, prevClose, triggers, signal, part };
     });
   }
 
@@ -324,6 +378,9 @@
   function evaluate(sessions, horizons, tolMin) {
     const H = horizons || [15, 30, 60];
     const tol = (tolMin || 7) * MS_MIN;
+    // 'next' = the next stored upload of the same symbol (any day), for once-a-day users.
+    const all = sessions.flat().sort((a, b) => a.snap.ts - b.snap.ts);
+    const nextSpot = r => { const n = all.find(x => x.snap.ts > r.snap.ts + 5 * MS_MIN); return n ? n.snap.spot : null; };
     const mk = () => Object.fromEntries(H.map(h => [h, { n: 0, hits: 0, signedBps: 0 }]));
     const overall = mk();
     const base = Object.fromEntries(H.map(h => [h, { n: 0, up: 0 }]));
@@ -332,11 +389,16 @@
       for (let i = 0; i < res.length; i++) {
         const r = res[i];
         for (const h of H) {
-          const target = r.snap.ts + h * MS_MIN;
           let best = null;
-          for (let j = i + 1; j < res.length; j++) {
-            const d = Math.abs(res[j].snap.ts - target);
-            if (d <= tol && (!best || d < best.d)) best = { d, s: res[j].snap.spot };
+          if (h === 'next') {
+            const ns = nextSpot(r);
+            if (ns !== null) best = { s: ns };
+          } else {
+            const target = r.snap.ts + h * MS_MIN;
+            for (let j = i + 1; j < res.length; j++) {
+              const d = Math.abs(res[j].snap.ts - target);
+              if (d <= tol && (!best || d < best.d)) best = { d, s: res[j].snap.spot };
+            }
           }
           if (!best) continue;
           const ret = ((best.s - r.snap.spot) / r.snap.spot) * 10000;
@@ -365,7 +427,7 @@
 
   const api = {
     istDateKey, istMinutes, istTime, expiryTs, bsGamma, estimateSpot, computeStatic, updateState,
-    aggregateTrap, classifyFlow, findTriggers, participantScore, buildSignal, analyzeSession, evaluate,
+    aggregateTrap, classifyFlow, prevCloseSnap, crossedWriters, findTriggers, participantScore, buildSignal, analyzeSession, evaluate,
     cloneState, LABELS, WEIGHTS
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

@@ -57,7 +57,8 @@ test('call writing then squeeze is detected as trapped call writers -> bullish p
   const part = P.parseParticipantCSV(fs.readFileSync(path.join(SAMPLES, 'fao_participant_oi_04122026.csv'), 'utf8'));
   const res = A.analyzeSession(loadSession(), {}, d => (part.date < d ? part : null));
   const first = res[0], afterWriting = res[1], last = res[res.length - 1];
-  assert.strictEqual(first.signal.comps.length, 2); // only gamma + participant at first snapshot
+  assert.deepStrictEqual(first.signal.comps.map(c => c.key).sort(), ['crossed', 'flowDay', 'gamma', 'participant']);
+  assert.ok(!first.flowLast, 'no since-last-upload flow on the first file');
   const k = afterWriting.trap.per.find(x => x.k === 24600);
   assert.ok(k.cw.oi > k.cb.oi, 'fresh 24600 call OI tagged to writers when premium fell');
   assert.ok(last.trap.sums.cwLoss > last.trap.sums.pwLoss, 'call writers losing after spot rises');
@@ -78,6 +79,41 @@ test('OI reduction shrinks tagged lots proportionally', () => {
   assert.deepStrictEqual([st.get(100).c.w.oi, st.get(100).c.w.cost], [100, 9]);
   A.updateState(st, mk(200, 8), mk(150, 12), 0.005);
   assert.strictEqual(st.get(100).c.w.oi, 50);
+});
+
+test('reads real NSE layout (NO TEXT header, Indian digit grouping) and rebuilds previous close', () => {
+  const csv = ['CALLS,NO TEXT,PUTS', 'NO TEXT,OI,CHNG IN OI,VOLUME,IV,LTP,CHNG,BID QTY,BID,ASK,ASK QTY,STRIKE,BID QTY,BID,ASK,ASK QTY,CHNG,LTP,IV,VOLUME,CHNG IN OI,OI,NO TEXT',
+    ',"58,157","18,289","38,25,158",14.41,139.35,-6.75,"42,965",139.35,139.90,975,"25,750.00",975,136.15,136.90,520,-58.35,136.10,11.12,"28,46,658","22,647","33,802",',
+    ',4,-,-,77.22,"3,665.15",-,"1,625","3,636.75","3,754.10",65,"22,050.00","13,130",0.45,0.50,"47,710",-0.20,0.45,48.85,"27,433","-1,824","15,961",'].join('\r\n');
+  const { rows } = P.parseOptionChainCSV(csv);
+  const r = rows.find(x => x.k === 25750);
+  assert.deepStrictEqual([r.c.oi, r.c.chOi, r.c.vol, r.c.chg, r.p.vol, r.p.chg], [58157, 18289, 3825158, -6.75, 2846658, -58.35]);
+  const prev = A.prevCloseSnap({ rows, spot: 25753, ts: 0, expiry: '2026-12-08' });
+  const pr = prev.rows.find(x => x.k === 25750);
+  assert.deepStrictEqual([pr.c.oi, +pr.c.ltp.toFixed(2), pr.p.oi, +pr.p.ltp.toFixed(2)], [39868, 146.1, 11155, 194.45]);
+  const low = prev.rows.find(x => x.k === 22050);
+  assert.deepStrictEqual([low.c.oi, low.c.ltp], [4, 3665.15]);
+});
+
+test('caught writers count only strikes crossed since previous close, in the move direction', () => {
+  const row = (k, cAdd, pAdd) => ({ k, c: { chOi: cAdd }, p: { chOi: pAdd } });
+  const snap = { spot: 25760, rows: [row(25700, 100, 500), row(25750, 300, 0), row(25800, 600, 900)] };
+  const up = A.crossedWriters(snap, 25720, 0.03);
+  assert.deepStrictEqual([up.dir, up.caughtOi, up.writtenOi, up.per.map(x => x.k)], [1, 300, 1000, [25750]]);
+  assert.ok(Math.abs(up.score - 0.6) < 1e-9);
+  const down = A.crossedWriters(snap, 25820, 0.03);
+  assert.deepStrictEqual([down.dir, down.caughtOi, down.per.map(x => x.k)], [-1, 900, [25800]]);
+  assert.strictEqual(A.crossedWriters(snap, null, 0.03).score, 0);
+});
+
+test('a single file produces a signal and is scored against the next upload', () => {
+  const [first, , , , , , last] = loadSession();
+  const day1 = A.analyzeSession([first], {}, null);
+  assert.ok(day1[0].signal.comps.some(c => c.key === 'flowDay'));
+  const day2 = A.analyzeSession([Object.assign({}, last, { ts: first.ts + 86400000 })], {}, null);
+  const ev = A.evaluate([day1, day2], [30, 'next'], 7);
+  assert.strictEqual(ev.base.next.n, 1);
+  assert.strictEqual(ev.base[30].n, 0);
 });
 
 test('built-in chart draws mixed bar/line charts and tooltips with finite coordinates', () => {

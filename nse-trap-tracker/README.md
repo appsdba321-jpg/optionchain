@@ -26,15 +26,15 @@ A static website (GitHub Pages, no server) that reads NSE option-chain CSV snaps
 
 To update the site later, upload the changed files again in the same way. Pages redeploys automatically.
 
-## Daily routine (intraday)
+## Daily routine
 
 1. On nseindia.com, open **Option Chain**, select the symbol (e.g. NIFTY) and the **nearest expiry**, then click **Download (.csv)**.
-   Do this every 15 minutes from about 09:30 to 15:15.
+   **One file is enough.** The file's "Chng in OI" and "Chng" columns let the tool compare with the previous close. Extra downloads later the same day are optional and add intraday components.
 2. In the site, go to **Upload**, select one or more downloaded files, check the symbol, expiry, time and spot, then click **Save snapshots**.
    - Symbol and expiry are read from NSE's file name (`option-chain-ED-NIFTY-11-Dec-2026.csv`).
    - Time defaults to when the file was saved on your device. If you rename files to include `_YYYY-MM-DD_HHMM` (IST), that time is used instead.
    - NSE's CSV has no underlying price, so spot is estimated from put-call parity near the money. You can override it.
-3. After market close, download **Participant wise Open Interest** (`fao_participant_oi_DDMMYYYY.csv`) from NSE's derivatives reports and upload it. It is used as background for the **next** trading day.
+3. Optional: after market close, download **Participant wise Open Interest** (`fao_participant_oi_DDMMYYYY.csv`) from NSE's derivatives reports and upload it. It is used as background for the **next** trading day.
 4. Every few days, use **Data → Export backup**. Browser storage is per browser and per device, and clearing site data deletes it.
 
 ## Where your data lives
@@ -59,12 +59,13 @@ To update the site later, upload the changed files again in the same way. Pages 
 
 ## Method summary
 
-| Component | Weight | Idea |
-|---|---|---|
-| Trapped-side pressure | 35% | New OI tagged to buyers if premium rose, to writers if it fell. Losing call writers and put buyers add upside pressure; losing put writers and call buyers add downside pressure. |
-| Session OI flow | 25% | Buildup/covering/unwinding near the money since the first snapshot of the day |
-| Last-interval OI flow | 15% | Same, for the last interval only |
-| Estimated gamma | 10% | Black-Scholes gamma × OI. The sign depends on the dealer assumption (A/B switch). |
-| FII positioning | 15% | Previous day's FII index futures and options tilt |
+| Component | Weight | Needs | Idea |
+|---|---|---|---|
+| OI flow vs previous close | 30% | 1 file | Buildup/covering/unwinding within ±3% of spot, from the file's "Chng in OI" and "Chng" columns |
+| Writers caught by today's move | 25% | 1 file | Share of today's new call (or put) writing at strikes spot has crossed since the previous close |
+| Trapped positions | 20% | 2+ files same day | New OI between uploads tagged to buyers if premium rose, writers if it fell; losing sides add pressure |
+| OI flow since last upload | 10% | 2+ files same day | Same as flow, for the last interval |
+| Estimated gamma | 10% | 1 file | Black-Scholes gamma × OI. The sign depends on the dealer assumption (A/B switch). |
+| FII positioning | 5% | participant file | Previous day's FII index futures and options tilt |
 
-Score above +0.25 is Bullish and below −0.25 Bearish. Confidence reflects how many components agree, and stays Low until 3 snapshots exist that day. Weights are starting guesses; use the Accuracy tab to decide which components to keep.
+Weights are re-normalised over the components that apply. Score above +0.25 is Bullish and below −0.25 Bearish. Confidence reflects how many components agree; a single upload is capped at Medium. The Accuracy tab also scores each bias against your **next upload**, so a once-a-day routine still builds a track record. Weights are starting guesses; use the Accuracy tab to decide which components to keep.

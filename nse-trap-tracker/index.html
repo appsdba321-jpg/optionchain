@@ -88,9 +88,9 @@
           <div class="card chart-card">
             <div class="card-title">Change in OI
               <select id="selChg" class="inline">
-                <option value="session">Since first snapshot today</option>
-                <option value="last">Since previous snapshot</option>
                 <option value="day">NSE "Chng in OI" (vs prev. day)</option>
+                <option value="session">Since first upload today</option>
+                <option value="last">Since previous upload</option>
               </select>
             </div>
             <div class="chart-box"><canvas id="chChg"></canvas></div>
@@ -134,7 +134,7 @@
       <div class="card">
         <div class="card-title">Suggested routine (intraday)</div>
         <ol class="muted">
-          <li>Download the NIFTY chain for the nearest expiry every 15 minutes from 09:30 to 15:15 (about 24 files).</li>
+          <li>Download the NIFTY chain for the nearest expiry once a day; one file is enough. Extra downloads later the same day are optional and add intraday components.</li>
           <li>Upload as you go, or all together at the end of the day (keep the files' saved times, or set times manually).</li>
           <li>After close, upload the participant-wise OI file for the next day.</li>
           <li>Export a backup from the <b>Data</b> tab regularly; browser storage can be cleared.</li>
@@ -146,7 +146,7 @@
     <section id="tab-accuracy" class="panel">
       <div class="card">
         <div class="card-title">Does the bias come before the move? <select id="selEvalSymbol" class="inline"></select></div>
-        <p class="muted">Each snapshot's bias is compared with the estimated spot 15/30/60 minutes later in the same session (&plusmn;7 min). Compare hit rates against the base rate; a signal is only useful if it beats it consistently over many sessions (aim for 200+ signals).</p>
+        <p class="muted">Each upload's bias is compared with the estimated spot 15/30/60 minutes later in the same session (&plusmn;7 min), and with the spot in your <b>next upload</b> (any day, so one file a day still gets tested). Compare hit rates against the base rate; a signal is only useful if it beats it consistently over many sessions (aim for 200+ signals).</p>
         <div class="table-wrap"><table id="evalTable" class="eval"></table></div>
         <p id="evalNote" class="muted"></p>
       </div>
@@ -178,18 +178,22 @@
       <div class="card prose">
         <div class="card-title">What this tool does, and what it cannot do</div>
         <p>Public option-chain data shows total OI, volume and prices per strike. It does <b>not</b> show who holds a position, whether they bought or wrote it, or at what price. Everything below is an estimate built on stated assumptions, and must be tested on the Accuracy tab before being trusted.</p>
-        <h3>1. Who probably opened today's new OI</h3>
-        <p>Between two snapshots, if OI at a strike rose and its premium rose, the new contracts are tagged to <b>buyers</b> (buyers were paying up). If premium fell, they are tagged to <b>writers</b>. Flat premium (&plusmn;0.5%) splits 50/50. Falls in OI reduce both tagged lots proportionally. The entry cost is the average premium of the interval. <i>Weakness: premium also moves with spot and time decay, so the tag is a guess.</i></p>
+        <h3>One file is enough</h3>
+        <p>Each NSE file has <b>Chng in OI</b> and <b>Chng</b> (premium change) per strike, both versus the previous close. The tool rebuilds the previous close from them (OI &minus; Chng in OI, LTP &minus; Chng), estimates the previous spot by put-call parity, and compares. Extra uploads on the same day are optional and add the &ldquo;since last upload&rdquo; and &ldquo;trapped positions&rdquo; components.</p>
+        <h3>Writers caught by today's move (25%)</h3>
+        <p>If spot rose through a strike today, call writers who added OI there are now in the money; if spot fell through a strike, put writers are. The score is the share of today's new near-the-money writing that is caught, in the direction of the move. Covering by caught writers can extend the move. <i>Weakness: this is a momentum signal and only uses the net move, not the intraday path.</i></p>
+        <h3>1. Who probably opened new OI (between uploads)</h3>
+        <p>Between two uploads, if OI at a strike rose and its premium rose, the new contracts are tagged to <b>buyers</b> (buyers were paying up). If premium fell, they are tagged to <b>writers</b>. Flat premium (&plusmn;0.5%) splits 50/50. Falls in OI reduce both tagged lots proportionally. The entry cost is the average premium of the interval. <i>Weakness: premium also moves with spot and time decay, so the tag is a guess.</i></p>
         <h3>2. Trapped-side pressure</h3>
         <p>Comparing current premium to estimated entry cost gives an estimated P&amp;L per side within &plusmn;3% of spot. Losing <b>call writers</b> and losing <b>put buyers</b> tend to buy to exit or hedge (upside fuel). Losing <b>put writers</b> and losing <b>call buyers</b> tend to sell (downside fuel). Buyers are weighted half because their forced exits are smaller in impact.</p>
         <h3>3. OI flow</h3>
-        <p>Long buildup (OI&uarr; price&uarr;), short buildup (OI&uarr; price&darr;), short covering (OI&darr; price&uarr;), long unwinding (OI&darr; price&darr;) near the money, since the first snapshot and over the last interval.</p>
+        <p>Long buildup (OI&uarr; price&uarr;), short buildup (OI&uarr; price&darr;), short covering (OI&darr; price&uarr;), long unwinding (OI&darr; price&darr;) within &plusmn;3% of spot, versus the previous close (from the file's Chng columns) and since the last upload.</p>
         <h3>4. Estimated gamma (GEX)</h3>
         <p>Black-Scholes gamma &times; OI using NSE IVs. The sign depends entirely on who you assume the dealers are (switch A/B). Positive estimated GEX suggests pinning toward the largest-gamma strike; negative suggests moves may extend. Low weight.</p>
         <h3>5. Participant OI</h3>
         <p>FII index futures long/short ratio and net index-option tilt from the previous day. Daily totals only, not per strike.</p>
         <h3>Bias score</h3>
-        <p>Weighted average: trapped pressure 35%, session flow 25%, FII 15%, last-interval flow 15%, gamma 10%. Above +0.25 is Bullish, below &minus;0.25 Bearish. Confidence considers how many components agree and is capped at Low until 3 snapshots exist.</p>
+        <p>Weighted average of the components available: OI flow vs previous close 30%, writers caught 25%, trapped positions 20%, flow since last upload 10%, gamma 10%, FII 5%. Weights are re-normalised over the components that apply, so a single file uses flow, caught writers and gamma. Above +0.25 is Bullish, below &minus;0.25 Bearish. Confidence considers how many components agree; a single upload is capped at Medium.</p>
         <h3>Spot price</h3>
         <p>NSE's CSV usually has no underlying price, so spot is estimated from put-call parity near the money (synthetic forward, K + C &minus; P). You can override it on upload.</p>
         <p class="warn-text">Not investment advice. For research and testing only.</p>

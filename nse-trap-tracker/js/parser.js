@@ -78,7 +78,7 @@
 
     const pick = (cells, cols) => {
       const o = {};
-      for (const f of ['oi', 'chOi', 'vol', 'iv', 'ltp', 'bid', 'ask']) o[f] = f in cols ? num(cells[cols[f]]) : null;
+      for (const f of ['oi', 'chOi', 'vol', 'iv', 'ltp', 'chg', 'bid', 'ask']) o[f] = f in cols ? num(cells[cols[f]]) : null;
       return o;
     };
 

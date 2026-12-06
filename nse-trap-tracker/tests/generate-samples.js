@@ -44,10 +44,19 @@ const deltas = [
 const fmt = n => (n === null ? '-' : Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 }));
 const q = v => `"${v}"`;
 
+// Previous close: spot 24440, and the OI before the morning's first changes.
+const PREV_SPOT = 24440;
+const PREV_T = (Date.UTC(2026, 11, 8, 10, 0) - Date.UTC(2026, 11, 4, 10, 0)) / (365 * 86400000);
+const overnight = { c: { 24450: 6000, 24500: 8000 }, p: { 24300: 12000, 24400: 9000 } };
+
 fs.mkdirSync(OUT, { recursive: true });
 const oi = { c: {}, p: {} };
 STRIKES.forEach(k => { oi.c[k] = baseCall(k); oi.p[k] = basePut(k); });
 const open = JSON.parse(JSON.stringify(oi));
+for (const side of ['c', 'p']) for (const [k, d] of Object.entries(overnight[side])) open[side][k] -= d;
+const r20 = x => Math.round(x * 20) / 20;
+const prevLtp = (k, call) => r20(Math.max(0.05, bs(PREV_SPOT, k, PREV_T, ivFor(PREV_SPOT, k), call)));
+const chg = (ltp, k, call) => fmt(+(ltp - prevLtp(k, call)).toFixed(2));
 
 times.forEach((tm, i) => {
   for (const side of ['c', 'p']) for (const [k, d] of Object.entries(deltas[i][side] || {})) oi[side][k] += d;
@@ -62,9 +71,9 @@ times.forEach((tm, i) => {
     const cl = Math.round(c * 20) / 20, pl = Math.round(p * 20) / 20;
     const cv = Math.round(oi.c[k] * (0.8 + 2 * Math.exp(-Math.abs(k - S) / 200)));
     const pv = Math.round(oi.p[k] * (0.8 + 2 * Math.exp(-Math.abs(k - S) / 200)));
-    lines.push(['', q(fmt(oi.c[k])), q(fmt(oi.c[k] - open.c[k])), q(fmt(cv)), fmt(+(cIv * 100).toFixed(2)), fmt(cl), '-',
+    lines.push(['', q(fmt(oi.c[k])), q(fmt(oi.c[k] - open.c[k])), q(fmt(cv)), fmt(+(cIv * 100).toFixed(2)), fmt(cl), chg(cl, k, true),
       q(fmt(1500)), fmt(Math.max(0.05, cl - 0.5)), fmt(cl + 0.5), q(fmt(1500)), q(fmt(k) + '.00'),
-      q(fmt(1500)), fmt(Math.max(0.05, pl - 0.5)), fmt(pl + 0.5), q(fmt(1500)), '-', fmt(pl), fmt(+(pIv * 100).toFixed(2)),
+      q(fmt(1500)), fmt(Math.max(0.05, pl - 0.5)), fmt(pl + 0.5), q(fmt(1500)), chg(pl, k, false), fmt(pl), fmt(+(pIv * 100).toFixed(2)),
       q(fmt(pv)), q(fmt(oi.p[k] - open.p[k])), q(fmt(oi.p[k])), ''].join(','));
   }
   const name = `option-chain-ED-NIFTY-${EXPIRY.label}_2026-12-07_${tm.replace(':', '')}.csv`;
