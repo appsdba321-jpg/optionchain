@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Option Chain Pressure Tracker</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">&#9650;&#9660;</span>
+      <div>
+        <h1>Option Chain Pressure Tracker</h1>
+        <p class="sub">Estimates of trapped positions from NSE option-chain snapshots. Unvalidated until the Accuracy tab says otherwise.</p>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="dashboard">Dashboard</button>
+      <button class="tab" data-tab="upload">Upload</button>
+      <button class="tab" data-tab="accuracy">Accuracy</button>
+      <button class="tab" data-tab="data">Data</button>
+      <button class="tab" data-tab="help">How it works</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- DASHBOARD -->
+    <section id="tab-dashboard" class="panel active">
+      <div class="toolbar">
+        <label>Symbol <select id="selSymbol"></select></label>
+        <label>Expiry <select id="selExpiry"></select></label>
+        <label>Date <select id="selDate"></select></label>
+        <label>Snapshot
+          <span class="snapnav">
+            <button id="btnPrev" class="btn small" title="Previous snapshot">&#9664;</button>
+            <select id="selSnap"></select>
+            <button id="btnNext" class="btn small" title="Next snapshot">&#9654;</button>
+          </span>
+        </label>
+        <label>Strikes
+          <select id="selRange">
+            <option value="10">ATM &plusmn;10</option>
+            <option value="15" selected>ATM &plusmn;15</option>
+            <option value="25">ATM &plusmn;25</option>
+            <option value="999">All</option>
+          </select>
+        </label>
+        <label>GEX convention
+          <select id="selGex">
+            <option value="A">A: dealers long calls, short puts</option>
+            <option value="B">B: writers short calls &amp; puts</option>
+          </select>
+        </label>
+      </div>
+
+      <div id="emptyState" class="empty">
+        <h2>No snapshots yet</h2>
+        <p>Go to <b>Upload</b> and add NSE option-chain CSV files, or load the bundled sample session to explore.</p>
+        <button id="btnLoadSample" class="btn primary">Load sample session (synthetic data)</button>
+      </div>
+
+      <div id="dash" hidden>
+        <div class="bias-row">
+          <div class="card bias-card" id="biasCard">
+            <div class="card-title">Intraday bias <span class="badge warn" id="validBadge">Unvalidated</span></div>
+            <div class="bias-main"><span id="biasLabel">-</span><span id="biasScore" class="muted"></span></div>
+            <div class="muted" id="biasConf"></div>
+            <div class="gauge"><div class="gauge-mid"></div><div id="gaugeDot" class="gauge-dot"></div></div>
+            <div class="gauge-labels"><span>Bearish</span><span>Neutral</span><span>Bullish</span></div>
+          </div>
+          <div class="card triggers-card">
+            <div class="card-title">Pressure levels</div>
+            <div class="trigger up"><span>Upside trigger</span><b id="trigUp">-</b><small id="trigUpNote"></small></div>
+            <div class="trigger down"><span>Downside trigger</span><b id="trigDown">-</b><small id="trigDownNote"></small></div>
+            <div class="trigger"><span>Expected range (rest of day, 1&sigma;)</span><b id="expRange">-</b></div>
+          </div>
+          <div class="card reasons-card">
+            <div class="card-title">Why (component scores)</div>
+            <ul id="reasons" class="reasons"></ul>
+          </div>
+        </div>
+
+        <div class="stats" id="stats"></div>
+
+        <div class="grid2">
+          <div class="card chart-card"><div class="card-title">Open Interest by strike</div><div class="chart-box"><canvas id="chOI"></canvas></div></div>
+          <div class="card chart-card">
+            <div class="card-title">Change in OI
+              <select id="selChg" class="inline">
+                <option value="session">Since first snapshot today</option>
+                <option value="last">Since previous snapshot</option>
+                <option value="day">NSE "Chng in OI" (vs prev. day)</option>
+              </select>
+            </div>
+            <div class="chart-box"><canvas id="chChg"></canvas></div>
+          </div>
+          <div class="card chart-card wide">
+            <div class="card-title">Estimated P&amp;L of today's new positions by strike <span class="muted small">(premium pts &times; contracts; negative = losing / possibly trapped)</span></div>
+            <div class="chart-box tall"><canvas id="chTrap"></canvas></div>
+          </div>
+          <div class="card chart-card"><div class="card-title">Estimated gamma exposure (GEX) <span class="muted small">relative units, assumption-based</span></div><div class="chart-box"><canvas id="chGex"></canvas></div></div>
+          <div class="card chart-card"><div class="card-title">Intraday: spot vs bias score</div><div class="chart-box"><canvas id="chTimeline"></canvas></div></div>
+          <div class="card chart-card"><div class="card-title">Intraday: PCR (OI) and max pain</div><div class="chart-box"><canvas id="chPcr"></canvas></div></div>
+          <div class="card chart-card"><div class="card-title">Participant net positions <span class="muted small" id="partDate"></span></div><div class="chart-box"><canvas id="chPart"></canvas></div></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Option chain (selected snapshot)</div>
+          <div class="table-wrap"><table id="chainTable" class="chain"></table></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- UPLOAD -->
+    <section id="tab-upload" class="panel">
+      <div class="card">
+        <div class="card-title">1. Option-chain snapshots (CSV from nseindia.com option chain &rarr; "Download (.csv)")</div>
+        <p class="muted">Select one or many files. Symbol and expiry are read from the NSE file name; the snapshot time defaults to the file's saved time. Check and edit before saving.</p>
+        <input type="file" id="fileOC" accept=".csv,text/csv" multiple>
+        <div class="table-wrap"><table id="stageTable" class="stage"></table></div>
+        <div class="actions">
+          <button id="btnSaveStage" class="btn primary" disabled>Save snapshots</button>
+          <button id="btnClearStage" class="btn">Clear</button>
+          <span id="stageMsg" class="muted"></span>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">2. Participant-wise OI (optional, once per day after close)</div>
+        <p class="muted">NSE &rarr; Reports &rarr; Derivatives &rarr; "F&amp;O - Participant wise Open Interest" (fao_participant_oi_DDMMYYYY.csv). It is used as background for the <b>next</b> trading day.</p>
+        <input type="file" id="filePart" accept=".csv,text/csv" multiple>
+        <span id="partMsg" class="muted"></span>
+      </div>
+      <div class="card">
+        <div class="card-title">Suggested routine (intraday)</div>
+        <ol class="muted">
+          <li>Download the NIFTY chain for the nearest expiry every 15 minutes from 09:30 to 15:15 (about 24 files).</li>
+          <li>Upload as you go, or all together at the end of the day (keep the files' saved times, or set times manually).</li>
+          <li>After close, upload the participant-wise OI file for the next day.</li>
+          <li>Export a backup from the <b>Data</b> tab regularly; browser storage can be cleared.</li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- ACCURACY -->
+    <section id="tab-accuracy" class="panel">
+      <div class="card">
+        <div class="card-title">Does the bias come before the move? <select id="selEvalSymbol" class="inline"></select></div>
+        <p class="muted">Each snapshot's bias is compared with the estimated spot 15/30/60 minutes later in the same session (&plusmn;7 min). Compare hit rates against the base rate; a signal is only useful if it beats it consistently over many sessions (aim for 200+ signals).</p>
+        <div class="table-wrap"><table id="evalTable" class="eval"></table></div>
+        <p id="evalNote" class="muted"></p>
+      </div>
+    </section>
+
+    <!-- DATA -->
+    <section id="tab-data" class="panel">
+      <div class="card">
+        <div class="card-title">Backup &amp; restore</div>
+        <div class="actions">
+          <button id="btnExport" class="btn primary">Export backup (JSON)</button>
+          <label class="btn">Import backup<input type="file" id="fileImport" accept=".json,application/json" hidden></label>
+          <button id="btnClearAll" class="btn danger">Delete all data</button>
+          <span id="dataMsg" class="muted"></span>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">Stored snapshots</div>
+        <div class="table-wrap"><table id="snapTable" class="list"></table></div>
+      </div>
+      <div class="card">
+        <div class="card-title">Stored participant files</div>
+        <div class="table-wrap"><table id="partTable" class="list"></table></div>
+      </div>
+    </section>
+
+    <!-- HELP -->
+    <section id="tab-help" class="panel">
+      <div class="card prose">
+        <div class="card-title">What this tool does, and what it cannot do</div>
+        <p>Public option-chain data shows total OI, volume and prices per strike. It does <b>not</b> show who holds a position, whether they bought or wrote it, or at what price. Everything below is an estimate built on stated assumptions, and must be tested on the Accuracy tab before being trusted.</p>
+        <h3>1. Who probably opened today's new OI</h3>
+        <p>Between two snapshots, if OI at a strike rose and its premium rose, the new contracts are tagged to <b>buyers</b> (buyers were paying up). If premium fell, they are tagged to <b>writers</b>. Flat premium (&plusmn;0.5%) splits 50/50. Falls in OI reduce both tagged lots proportionally. The entry cost is the average premium of the interval. <i>Weakness: premium also moves with spot and time decay, so the tag is a guess.</i></p>
+        <h3>2. Trapped-side pressure</h3>
+        <p>Comparing current premium to estimated entry cost gives an estimated P&amp;L per side within &plusmn;3% of spot. Losing <b>call writers</b> and losing <b>put buyers</b> tend to buy to exit or hedge (upside fuel). Losing <b>put writers</b> and losing <b>call buyers</b> tend to sell (downside fuel). Buyers are weighted half because their forced exits are smaller in impact.</p>
+        <h3>3. OI flow</h3>
+        <p>Long buildup (OI&uarr; price&uarr;), short buildup (OI&uarr; price&darr;), short covering (OI&darr; price&uarr;), long unwinding (OI&darr; price&darr;) near the money, since the first snapshot and over the last interval.</p>
+        <h3>4. Estimated gamma (GEX)</h3>
+        <p>Black-Scholes gamma &times; OI using NSE IVs. The sign depends entirely on who you assume the dealers are (switch A/B). Positive estimated GEX suggests pinning toward the largest-gamma strike; negative suggests moves may extend. Low weight.</p>
+        <h3>5. Participant OI</h3>
+        <p>FII index futures long/short ratio and net index-option tilt from the previous day. Daily totals only, not per strike.</p>
+        <h3>Bias score</h3>
+        <p>Weighted average: trapped pressure 35%, session flow 25%, FII 15%, last-interval flow 15%, gamma 10%. Above +0.25 is Bullish, below &minus;0.25 Bearish. Confidence considers how many components agree and is capped at Low until 3 snapshots exist.</p>
+        <h3>Spot price</h3>
+        <p>NSE's CSV usually has no underlying price, so spot is estimated from put-call parity near the money (synthetic forward, K + C &minus; P). You can override it on upload.</p>
+        <p class="warn-text">Not investment advice. For research and testing only.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer>Data stays in this browser (IndexedDB). No server, no broker connection. Not investment advice.</footer>
+
+  <script src="js/parser.js"></script>
+  <script src="js/analytics.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/minichart.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
